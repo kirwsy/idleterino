@@ -281,6 +281,7 @@ const modules = {
 // Lista oficial de canais vinda do jogo: novos canais entram sozinhos na Twitch e na Kick.
 ctx.onOfficial = (canais, accountId) => {
   if (canais && canais.kick && modules.kick.setGameBonus) modules.kick.setGameBonus(accountId, canais.kick.bonus);
+  if (canais && canais.twitch && modules.twitch.setGameBonus) modules.twitch.setGameBonus(accountId, canais.twitch.bonus);
   // Preço dos bônus na Kick muda junto com o jogo (estado.kick.recompensas).
   if (canais && canais.kick && modules.kick.setGamePrices) {
     const mud = modules.kick.setGamePrices(canais.kick.recompensas);
@@ -566,9 +567,10 @@ ipcMain.handle('app:stream:preview', (_e, url) => {
 ipcMain.handle('app:image:copy', (_e, dataUrl) => { const buf = pngOf(dataUrl); if (!buf) return false; clipboard.writeImage(nativeImage.createFromBuffer(buf)); return true; });
 // Ferramentas da comunidade numa janela do app, com sessão própria (sem acesso às contas).
 // Precificador de Pokémon, do briaoale (liberado por ele no Discord do PokeIdle).
-const TOOLS = { precificador: { url: 'https://briaoale.github.io/precificador-pokemon/', title: 'Precificador de Pokémon — por briaoale' } };
+// 01/12/2026: o precificador mudou para o site Tools dele (o endereço antigo só mostra "mudou de endereço").
+const TOOLS = { precificador: { url: 'https://briaoale.github.io/tools/precificador-pokemon/', title: 'Precificador de Pokémon — por briaoale' } };
 const toolWins = new Map();
-trusts.set('persist:tools', (url) => { try { const u = new URL(url); return u.protocol === 'https:' && u.hostname === 'briaoale.github.io' && u.pathname.startsWith('/precificador-pokemon'); } catch { return false; } });
+trusts.set('persist:tools', (url) => { try { const u = new URL(url); return u.protocol === 'https:' && u.hostname === 'briaoale.github.io' && (u.pathname.startsWith('/tools/') || u.pathname.startsWith('/precificador-pokemon')); } catch { return false; } });
 ipcMain.handle('app:tool:open', (_e, name) => {
   const t = TOOLS[name];
   if (!t) return false;
