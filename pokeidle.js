@@ -37,11 +37,14 @@ const sessionsWithUA = new WeakSet();
 // Só o jogo e as páginas de login que ele usa abrem nas sessões das contas.
 // twitch.tv e kick.com: o jogo leva para o login delas ao vincular o Bônus Twitch/Kick da conta.
 const TRUSTED = ['pokeidle.io', 'challenges.cloudflare.com', 'google.com', 'accounts.google.com', 'discord.com', 'twitch.tv', 'kick.com'];
+// Depois da senha, o Google passa pelo domínio do país (accounts.google.com.br): sem isso o login com Google travava
+// no "Avançar" (relato com vídeo na Twitch, 03/12/2026; a regra das contas do jogo tinha o mesmo buraco).
+const GOOGLE_CONTA = /(^|\.)google\.(com?\.)?[a-z]{2,3}$|(^|\.)(gstatic\.com|googleusercontent\.com)$/;
 function isTrustedUrl(url) {
   if (url === 'about:blank') return true;
   try {
     const { protocol, hostname } = new URL(url);
-    return protocol === 'https:' && TRUSTED.some((d) => hostname === d || hostname.endsWith(`.${d}`));
+    return protocol === 'https:' && (GOOGLE_CONTA.test(hostname) || TRUSTED.some((d) => hostname === d || hostname.endsWith(`.${d}`)));
   } catch { return false; }
 }
 
@@ -141,9 +144,20 @@ module.exports = function createPokeIdle(ctx) {
 
   // Grava as preferências do jogo e recarrega quando elas não batem com o modo pedido. SAIR do ULTRA não recarrega
   // mais: o jogo troca na hora pelo botão "Sair do ULTRA" dele (as outras chaves já gravadas valem na mesma hora).
+  // A conta está no meio de um login (Google, Discord ou a volta /auth do jogo): nada automático mexe nela.
+  // 04/12/2026 (vídeo do PaNaCa: "Avançar" do Google não respondia): os modos gravavam as configurações do jogo NA PÁGINA
+  // DO GOOGLE e a recarregavam, e o otimizar/limite de memória podiam reabrir a conta no jogo no meio do login.
+  function emLogin(id) {
+    const v = views.get(id);
+    if (!v || v.webContents.isDestroyed()) return false;
+    let u; try { u = new URL(v.webContents.getURL()); } catch { return false; }
+    if (!/^https?:$/.test(u.protocol)) return false;
+    return !isPokeIdle(u.href) || /^\/auth(\/|$)/i.test(u.pathname);
+  }
+
   async function applyMode(id) {
     const a = account(id); const v = views.get(id);
-    if (!a || !v || v.webContents.isDestroyed() || !isPokeIdle(urlOf(a))) return;
+    if (!a || !v || v.webContents.isDestroyed() || !isPokeIdle(urlOf(a)) || emLogin(id)) return;
     const want = MODES[effectiveMode(a)] || MODES.cena;
     const r = await v.webContents.executeJavaScript(`(() => { const p = ${JSON.stringify(want)}; let c = false;
       const eraUltra = localStorage.getItem('cfg-ultra') === '1';
@@ -208,6 +222,8 @@ module.exports = function createPokeIdle(ctx) {
         cb({ requestHeaders: h });
       });
     }
+    // Sem a janela "Segurança do Windows — chave de acesso" no login com Google (igual à Twitch e à Kick).
+    if (!ses.__semChave) { ses.__semChave = true; try { ses.registerPreloadScript({ type: 'frame', id: 'sem-chave-de-acesso', filePath: path.join(__dirname, 'platforms', 'sem-chave-de-acesso.js') }); } catch {} }
     const ALLOWED = new Set(['clipboard-sanitized-write', 'notifications', 'fullscreen']);
     ses.setPermissionRequestHandler((_wc, perm, cb) => cb(ALLOWED.has(perm)));
     ses.setPermissionCheckHandler((_wc, perm) => ALLOWED.has(perm));
@@ -223,7 +239,7 @@ module.exports = function createPokeIdle(ctx) {
     // Ctrl + rodinha do mouse dentro do jogo também muda o zoom (e fica salvo na conta).
     v.webContents.on('zoom-changed', (_e, dir) => { setZoom(a.id, (account(a.id) || {}).zoom + (dir === 'in' ? 0.1 : -0.1)); send('status', snapshot()); });
     // Caiu ou não carregou: tenta de novo sozinho (a conta precisa ficar conectada).
-    const retry = () => setTimeout(() => { if (views.get(a.id) === v && !v.webContents.isDestroyed()) v.webContents.loadURL(urlOf(a)); }, 20 * 1000);
+    const retry = () => setTimeout(() => { if (views.get(a.id) === v && !v.webContents.isDestroyed() && !emLogin(a.id)) v.webContents.loadURL(urlOf(a)); }, 20 * 1000);
     v.webContents.on('render-process-gone', retry);
     v.webContents.on('did-fail-load', (_e, code, _d, _u, main) => { if (main && code !== -3) retry(); });
     // Página travada (congelou): se em 15 s não voltar a responder, abre a conta de novo num processo
@@ -366,7 +382,7 @@ module.exports = function createPokeIdle(ctx) {
     const lim = Number(config.optimizeMb) || 0;
     if (lim) {
       for (const a of config.accounts) {
-        if (!views.has(a.id)) continue;
+        if (!views.has(a.id) || emLogin(a.id)) continue;
         const mb = memOf(a.id);
         if (!mb || mb < lim) continue;
         if (Date.now() - (lastInput.get(a.id) || 0) < 2 * 60 * 1000) continue;
@@ -379,7 +395,7 @@ module.exports = function createPokeIdle(ctx) {
     if (!every) return;
     // Uma conta por vez (por minuto), para não derrubar todas juntas.
     for (const a of config.accounts) {
-      if (!views.has(a.id)) continue;
+      if (!views.has(a.id) || emLogin(a.id)) continue;
       const desde = Math.max(openedAt.get(a.id) || 0, lastReopen.get(a.id) || 0);
       if (Date.now() - desde < every) continue;
       reopen(a.id, 'sozinho');
@@ -765,7 +781,7 @@ module.exports = function createPokeIdle(ctx) {
   ipcMain.handle('poke:anuncio:abrir', async (_e, id) => { const r = await api.abrirAnuncio(id).catch(() => ({ erro: 'Não deu para abrir o anúncio.' })); return r; });
   // Aba PvE: as contas leem os dados do próprio jogo (próximas hunts, evoluções).
   ipcMain.handle('poke:pve', async (_e, accId, o, arg) => {
-    if (!['nivel', 'proximas', 'evolucoes', 'meus', 'buscar', 'mercado', 'casas', 'shiny', 'boss', 'outland', 'prey', 'bestiario', 'topxp', 'previsao'].includes(o)) return null;
+    if (!['nivel', 'proximas', 'evolucoes', 'meus', 'buscar', 'mercado', 'casas', 'shiny', 'boss', 'outland', 'prey', 'bestiario', 'topxp', 'previsao', 'torre'].includes(o)) return null;
     const v = views.get(accId) || views.get(mainAccId());
     if (!v || v.webContents.isDestroyed()) return { erro: 'Conta do PokeIdle fechada.' };
     return v.webContents.executeJavaScript(`window.__idleterinoMercado && window.__idleterinoMercado.pve ? window.__idleterinoMercado.pve(${JSON.stringify(o)}, ${JSON.stringify(arg == null ? null : arg)}) : null`).catch(() => null);

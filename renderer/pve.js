@@ -17,7 +17,8 @@ async function pveGet(o, arg, maxIdadeMs = 60000) {
   pveCache.set(k, { at: Date.now(), v });
   return v;
 }
-const xTxt = (x) => `×${Number(x || 0).toFixed(x >= 10 ? 0 : 1).replace('.', ',')}`;
+// Resistência com 2 casas (×0,25 quando os dois tipos do selvagem resistem; o jogo passou a mostrar assim em 04/12/2026).
+const xTxt = (x) => { const n = Number(x || 0); return `×${(n >= 10 ? n.toFixed(0) : n < 1 ? String(Math.round(n * 100) / 100) : n.toFixed(1)).replace('.', ',')}`; };
 const diaAviso = (tipo, seu) => {
   if (!tipo) return null;
   const d = el('div', 'pve-dia');
@@ -46,7 +47,7 @@ async function renderPve() {
   head.append(t, act);
   const tabs = el('div', 'pvp-tabs');
   const radarNovo = pveRadar && pveRadar.historico && pveRadar.historico[0] && pveRadar.historico[0].id !== pveRadar.visto;
-  for (const [k, l] of [['agora', '🎯 Hunt agora'], ['prey', '🧿 Prey e Bestiário'], ['topxp', '📈 Top XP e previsão'],['proximas', '🗺️ Próximas hunts'], ['outland', '🏝️ Outland × Shiny × Upar'], ['tier', '🏆 Tier list'], ['evo', '🧬 Evoluir para qual?'], ['casas', '🏠 Casas'], ['shiny', '✨ Procurar shiny'], ['boss', '🧮 Calculadora Boss'], ['mercado', '🛒 Comprar para farmar'], ['radar', `🆕 Atualizações do jogo${radarNovo ? ' •' : ''}`]]) {
+  for (const [k, l] of [['agora', '🎯 Hunt agora'], ['prey', '🧿 Prey e Bestiário'], ['torre', '🗼 Torre Eterna'], ['topxp', '📈 Top XP e previsão'],['proximas', '🗺️ Próximas hunts'], ['outland', '🏝️ Outland × Shiny × Upar'], ['tier', '🏆 Tier list'], ['evo', '🧬 Evoluir para qual?'], ['casas', '🏠 Casas'], ['shiny', '✨ Procurar shiny'], ['boss', '🧮 Calculadora Boss'], ['mercado', '🛒 Comprar para farmar'], ['radar', `🆕 Atualizações do jogo${radarNovo ? ' •' : ''}`]]) {
     tabs.append(button(l, pveTab === k ? 'on' : '', () => { pveTab = k; try { localStorage.setItem('pveTab', k); } catch {} renderPve(); }));
   }
   root.append(head, tabs);
@@ -69,6 +70,7 @@ async function renderPve() {
   else if (pveTab === 'shiny') pveShiny(corpo);
   else if (pveTab === 'boss') await pveBossTela(corpo);
   else if (pveTab === 'prey') await pvePreyTela(corpo);
+  else if (pveTab === 'torre') pveTorreTela(corpo);
   else if (pveTab === 'topxp') await pveTopXp(corpo);
   else await pveEvo(corpo);
 }
@@ -914,35 +916,132 @@ function pveShiny(box) {
 // contra cada tipagem pelos seus abates e os degraus mais perto. Tudo só de leitura: quem escolhe e roleta é você, no jogo.
 const PREY_NOME = { dano: '⚔️ Dano', defesa: '🛡️ Defensivo', captura: '🎯 Capture Boost', spawn: '🐾 Spawn' };
 const PREY_UNID = { dano: '% de dano', defesa: '% do dano dele', captura: '% de captura', spawn: ' a mais por onda' };
+let pvePreyCartela = 0;
 async function pvePreyTela(box) {
   box.append(el('p', 'sub', 'Lendo o Prey e o Bestiário da conta…'));
   const [p, b] = await Promise.all([call('poke:pve', pveAcc, 'prey').catch(() => null), call('poke:pve', pveAcc, 'bestiario').catch(() => null)]);
   if (page !== 'pve' || pveTab !== 'prey') return;
   box.replaceChildren();
   const c = el('div', 'card');
-  c.append(el('div', 'ext-sec', '🧿 Prey de hoje (vira às 18:00 de Brasília)'));
+  c.classList.add('py-raiz');
   if (!p || !p.pronto) c.append(el('p', 'sub', 'A conta do PokeIdle não respondeu: abra e entre no jogo.'));
   else if (!p.temPrey) c.append(el('p', 'sub', 'Ainda sem Prey hoje: abra a Mochila › Prey no jogo e dê a roletada grátis do dia. Depois volte aqui para ver qual dos 9 escolher.'));
   else {
-    if (p.melhor) c.append(el('div', 'sub up-lead', `Sua melhor hunt agora: ${p.melhor.nome} (${fmt(p.melhor.xpH)} XP/h). Para Dano e Spawn, vale o pokémon que está nela (ou numa perto).`));
-    for (const ct of p.cartelas) {
-      const k = el('div', 'card'); k.style.margin = '8px 0';
-      if (ct.vazia) { k.append(el('b', null, `Cartela ${ct.cartela + 1}`), el('p', 'sub', 'Sem roletada ainda hoje (a grátis revela os 9 e o bônus).')); c.append(k); continue; }
-      k.append(el('b', null, `Cartela ${ct.cartela + 1} · ${PREY_NOME[ct.bonus] || ct.bonus} ${'★'.repeat(ct.est)}${'☆'.repeat(Math.max(0, 5 - ct.est))} · ${ct.bonus === 'spawn' ? `+${ct.valor}${PREY_UNID.spawn}` : `${ct.bonus === 'defesa' ? '−' : '+'}${ct.valor}${PREY_UNID[ct.bonus] || ''}`}`));
-      if (ct.escolhido) k.append(el('div', 'tip ok', `Escolhido: ${ct.escolhidoNome}${ct.recomendado && ct.recomendado.pokeId !== ct.escolhido ? ` · a sugestão era ${ct.recomendado.nome} (para trocar, só roletando a lista)` : ' ✓'}`));
-      else if (ct.recomendado) k.append(el('div', 'tip ok', `👉 Escolha ${ct.recomendado.nome}: ${ct.recomendado.porque}${ct.recomendado.ganho != null ? ` · até ~+${ct.recomendado.ganho}% de abates nessa hunt` : ''}.`));
-      const lista = el('div', 'rz-fila');
-      for (const o of ct.opcoes) {
-        const it = el('div', 'rz-item');
-        it.append(el('b', null, `${ct.recomendado && o.pokeId === ct.recomendado.pokeId ? '👉 ' : ''}${ct.escolhido === o.pokeId ? '✓ ' : ''}${o.nome}`),
-          el('span', 'sub', `${o.hunt ? `${o.hunt.nome} (Nv ${fmt(o.hunt.nivel)}) · ${fmt(o.hunt.xpH)} XP/h · ${o.pct}% da sua melhor` : 'não está numa hunt que você já libera'}${ct.bonus === 'captura' ? (o.capturado ? ' · já capturou' : ' · nunca capturou') : ''}`));
-        lista.append(it);
+    // Prey v3 (04/12/2026, referência: a ferramenta mostrada pelo Toddy): cabeçalho com ouro e virada, abas de cartela,
+    // regiões com a recomendada, cartela 3×3 com nota (A+ a D) e, ao lado, o escolhido e o custo de roletar cada parte.
+    const curtoN = (v) => { const n = Number(v) || 0; return n >= 1e9 ? `${String(Math.round(n / 1e8) / 10).replace('.', ',')} bi` : n >= 1e6 ? `${String(Math.round(n / 1e5) / 10).replace('.', ',')} mi` : n >= 1e3 ? `${Math.round(n / 1e3)} mil` : fmt(n); };
+    const virada = (() => { const a = Date.now(); let v = Math.floor(a / 864e5) * 864e5 + 21 * 3600e3; if (v <= a) v += 864e5; return v; })();
+    const sel = Math.min(Math.max(0, Number(pvePreyCartela) || 0), p.cartelas.length - 1);
+    const ct = p.cartelas[sel];
+    const topo = el('div', 'py-topo');
+    const abas = el('div', 'py-abas');
+    p.cartelas.forEach((c2, i) => { const b = button(`Cartela ${i + 1}`, i === sel ? 'on' : '', () => { pvePreyCartela = i; renderPve(); }); if (!c2.vazia && c2.escolhido != null) b.append(el('i', 'py-dot')); abas.append(b); });
+    topo.append(el('b', 'py-tit', '🧿 Prey'), abas, el('span', 'spacer'));
+    if (p.gold) topo.append(el('span', 'py-ouro', `🪙 ${curtoN(p.gold)}`));
+    topo.append(el('span', 'sub', `vira às 18:00 · ${clock(virada - Date.now())}`));
+    c.append(topo);
+    const layout = el('div', 'py-layout');
+    const esq = el('div', 'py-esq'), dir = el('div', 'py-dir');
+    // 🧭 Regiões
+    const RG = p.regioes;
+    const nomeReg = (r) => r.charAt(0).toUpperCase() + r.slice(1);
+    if (RG && RG.recomendadas && RG.recomendadas.length) {
+      const rc = el('div', 'py-card');
+      const linha1 = el('div', 'py-reg-linha');
+      linha1.append(el('span', 'py-rot', '🏳 REGIÕES'));
+      const marc = RG.marcadas && RG.marcadas[sel];
+      for (const r of RG.porRegiao) {
+        const on = marc ? marc.regioes.includes(r.regiao) : false;
+        const ch = el('span', `py-rg${on ? ' on' : ''}${r.total ? '' : ' vazio'}`, nomeReg(r.regiao));
+        ch.title = r.total ? `${r.bons} bom(ns) de ${r.total} pokémon` : 'Sem hunt desta região no Mapa ainda';
+        linha1.append(ch);
       }
-      k.append(lista);
-      for (const d of ct.dicas || []) k.append(el('div', 'tip', d));
-      c.append(k);
+      const linha2 = el('div', 'py-reg-linha');
+      linha2.append(el('span', 'py-rot', '★ Recomendada'));
+      for (const r of RG.recomendadas) linha2.append(el('span', 'py-rg on', nomeReg(r)));
+      linha2.append(el('b', 'py-chance', `${RG.chance}%`), el('span', 'sub', 'de vir um bom'));
+      const igual = marc && marc.regioes.length === RG.recomendadas.length && marc.regioes.every((x) => RG.recomendadas.includes(x));
+      linha2.append(el('span', 'spacer'), el('span', igual ? 'py-aplicada' : 'py-marcar', igual ? '✓ Aplicada' : `Marque no jogo (agora: ${marc ? `${marc.chance}%` : `${RG.todas}%`})`));
+      rc.append(linha1, linha2);
+      esq.append(rc);
     }
-    c.append(el('span', 'sub', 'Spawn: +N do escolhido em cada onda, em manadas diferentes — numa hunt boa, mais abates por hora (a caminhada é o que segura o ritmo). Dano: luta mais curta. As duas cartelas nunca têm o mesmo pokémon. Roletar: a partir de 1 mi de coins, e o preço dobra a cada vez.'));
+    if (!ct || ct.vazia) {
+      const k = el('div', 'py-card'); k.append(el('b', null, `Cartela ${sel + 1}`), el('p', 'sub', 'Sem roletada ainda hoje: a grátis do dia revela os 9 e o bônus.'));
+      esq.append(k);
+    } else {
+      const bonusTxt = `${PREY_NOME[ct.bonus] || ct.bonus} ${ct.bonus === 'spawn' ? `+${ct.valor}` : `${ct.bonus === 'defesa' ? '−' : '+'}${ct.valor}${PREY_UNID[ct.bonus] || ''}`}`;
+      const estrelas = (n) => `${'★'.repeat(n)}${'☆'.repeat(Math.max(0, 5 - n))}`;
+      // Nota de cada opção (A+ a D), do que mais importa para o bônus da cartela.
+      const nota = (o) => {
+        if (ct.bonus === 'captura') return !o.hunt ? 'D' : o.capturado ? 'C' : 'A';
+        if (o.vsMelhor == null) return 'D';
+        const v = o.vsMelhor; return v >= 10 ? 'A+' : v >= 0 ? 'A' : v >= -15 ? 'B' : v >= -40 ? 'C' : 'D';
+      };
+      const metrica = (o) => {
+        if (!o.hunt) return o.trava ? { txt: `🔒 Nv ${fmt(o.trava)}`, cls: 'trava' } : { txt: '—', cls: 'nada' };
+        if (ct.bonus === 'captura') return o.capturado ? { txt: 'já tem', cls: 'meh' } : { txt: '✨ novo', cls: 'mais' };
+        if (o.vsMelhor == null) return { txt: '—', cls: 'nada' };
+        return { txt: `${o.vsMelhor >= 0 ? '+' : '−'}${Math.abs(o.vsMelhor)}%`, cls: o.vsMelhor >= 0 ? 'mais' : 'menos' };
+      };
+      const k = el('div', 'py-card');
+      const cab = el('div', 'py-cab');
+      cab.append(el('span', 'py-rot', `CARTELA ${ct.cartela + 1}`), el('span', 'py-bonus', bonusTxt), el('span', 'py-est', estrelas(ct.est)), el('span', 'spacer'));
+      const alvo = ct.escolhido != null ? ct.opcoes.find((o) => o.pokeId === ct.escolhido) : ct.recomendado;
+      if (alvo && alvo.vsMelhor != null && ct.bonus !== 'captura') cab.append(el('span', `py-pill ${alvo.vsMelhor >= 0 ? 'ok' : 'warn'}`, `${alvo.vsMelhor >= 0 ? '✓ Bom' : '⚠ Fraco'}: ${alvo.vsMelhor >= 0 ? '+' : '−'}${Math.abs(alvo.vsMelhor)}% XP/h na hunt dele`));
+      k.append(cab);
+      const grade = el('div', 'py-grade');
+      for (const o of ct.opcoes) {
+        const esc = ct.escolhido === o.pokeId, sug = ct.recomendado && o.pokeId === ct.recomendado.pokeId;
+        const n = nota(o);
+        const cel = el('div', `py-tile${esc ? ' esc' : ''}${sug && !esc ? ' sug' : ''}${o.hunt ? '' : ' fora'}`);
+        const tp0 = (o.tipos || [])[0];
+        if (tp0 && typeof TIPO_COR !== 'undefined') cel.style.setProperty('--tc', TIPO_COR[tp0] || '#777');
+        cel.append(el('span', `py-nota n-${n.replace('+', 'p')}`, n));
+        if (esc) cel.append(el('span', 'py-tag esc', 'escolhido'));
+        else if (sug) cel.append(el('span', 'py-tag sug', 'sugestão'));
+        const spr = el('div', 'py-spr'); try { spr.append(retratoEl(o.pokeId, 56, tp0, o.nome)); } catch {}
+        const info = el('div', 'py-info');
+        const l1 = el('div', 'py-l1'); const m = metrica(o);
+        l1.append(el('b', 'py-nm', o.nome), el('span', `py-vs ${m.cls}`, m.txt));
+        const l2 = el('div', 'py-l2'); l2.append(el('span', 'py-fraco', 'fraco'));
+        for (const f of (o.fracos || []).slice(0, 4)) { const d = tipoChip(f); d.classList.add('mini'); l2.append(d); }
+        info.append(l1, l2);
+        cel.append(spr, info);
+        cel.title = `${o.porque || ''}${o.hunt ? ` · ${o.hunt.nome} (Nv ${fmt(o.hunt.nivel)})` : ''}`;
+        grade.append(cel);
+      }
+      k.append(grade);
+      for (const d of ct.dicas || []) k.append(el('div', 'tip', d));
+      esq.append(k);
+      // Ao lado: o escolhido (ou a sugestão) e o custo de roletar cada parte.
+      if (alvo) {
+        const h = el('div', 'py-card py-heroi');
+        const tpA = (alvo.tipos || [])[0];
+        if (tpA && typeof TIPO_COR !== 'undefined') h.style.setProperty('--tc', TIPO_COR[tpA] || '#777');
+        const linha = el('div', 'py-heroi-l');
+        const spr = el('div', 'py-spr grande'); try { spr.append(retratoEl(alvo.pokeId, 72, tpA, alvo.nome)); } catch {}
+        const tx = el('div');
+        const nm = el('div', 'py-heroi-nm'); nm.append(el('b', null, alvo.nome), el('span', `py-pill ${ct.escolhido != null ? 'ok' : 'sug'}`, ct.escolhido != null ? 'escolhido' : 'escolha este'));
+        const m = metrica(alvo);
+        tx.append(nm, el('span', `py-vs ${m.cls}`, `${m.txt}${alvo.vsMelhor != null && ct.bonus !== 'captura' ? ' XP/h' : ''}${alvo.hunt ? ` · Nv ${fmt(alvo.hunt.nivel)}` : ''}${alvo.hunt && alvo.hunt.xpH ? ` · ${curtoN(alvo.hunt.xpH)} XP/h` : ''}`));
+        linha.append(spr, tx);
+        h.append(linha, el('div', 'py-acao', alvo.hunt ? `✓ Caçar em ${alvo.hunt.nome}` : alvo.trava ? `🔒 Libera no Nv ${fmt(alvo.trava)}` : 'Fora das suas hunts'));
+        if (ct.escolhido != null && ct.recomendado && ct.recomendado.pokeId !== ct.escolhido) h.append(el('div', 'tip', `A sugestão era ${ct.recomendado.nome}. Para trocar, só roletando a lista.`));
+        dir.append(h);
+        const rr = el('div', 'py-card');
+        rr.append(el('span', 'py-rot', '↻ ROLETAR'));
+        const linhaR = (ic, rot, val, custo) => { const r = el('div', 'py-rr'); r.append(el('span', 'sub', `${ic} ${rot}`), el('b', null, val), el('span', 'py-custo', `↻ ${curtoN(custo)}`)); rr.append(r); };
+        const cs = ct.custos || [];
+        linhaR('⊙', 'Pokémon', alvo.nome, cs[0]);
+        linhaR('⊕', 'Bônus', bonusTxt, cs[1]);
+        linhaR('☆', 'Estrelas', estrelas(ct.est), cs[2]);
+        rr.append(el('span', 'sub', 'O preço dobra a cada roletada do dia.'));
+        dir.append(rr);
+      }
+    }
+    layout.append(esq, dir);
+    c.append(layout);
+    c.append(el('span', 'sub py-nota-rodape', 'Notas: A+ rende mais que a sua melhor hunt, D é fraco ou fora das suas hunts. Spawn: +N dele em cada onda. Dano: luta mais curta. As duas cartelas nunca têm o mesmo pokémon.'));
   }
   box.append(c);
 
@@ -968,4 +1067,101 @@ async function pvePreyTela(box) {
     c2.append(el('span', 'sub', 'Cada espécie dá dano contra a tipagem dela: +0,05% com 25 mil abates, +0,15% com 150 mil e +0,5% com 500 mil (vale o maior). As espécies somam, e pokémon de duas tipagens conta nas duas. Vale no PvE das hunts do Mapa.'));
   }
   box.append(c2);
+}
+
+// ---------- 🗼 Torre Eterna (04/12/2026: saiu do Trader e veio para o PvE, para todos) ----------
+// O mapa da Torre do dia (e dos próximos 6), o forte contra de cada andar, o melhor time com os SEUS pokémon por faixa e
+// até onde o time chega. As regras (XP, cura, reviver, AoE, bônus do andar, drops, custo) vêm dos arquivos do próprio
+// jogo: quando ele muda, o app mostra o número novo sozinho. Só mostra: o app não sobe sozinho.
+let torreRes = null, torreLendo = false, torreDia = null, torreFaixa = null, torreSoChefes = false;
+async function torreLer() {
+  if (torreLendo) return;
+  torreLendo = true; renderPve();
+  const r = await call('poke:pve', pveAcc, 'torre', { dia: torreDia }).catch(() => null);
+  torreLendo = false;
+  const motivo = r && (r.erro || r.motivo);
+  torreRes = r && r.ok ? r : { ok: false, motivo: motivo ? `Não deu para ler a Torre: ${motivo}` : 'Abra uma conta do PokeIdle (logada) para ler a Torre.' };
+  renderPve();
+}
+const torreDiaTxt = (d) => { const [, m, dd] = String(d).split('-'); return `${dd}/${m}`; };
+const torreNum = (v) => String(v).replace('.', ',');
+function torreTipos(tipos, comX) {
+  const s = el('span', 'tw-tp');
+  for (const t of tipos) { const c = tipoChip(t.t || t); if (comX && t.x) c.append(el('i', null, ` ${torreNum(t.x)}×`)); s.append(c); }
+  return s;
+}
+function pveTorreTela(box) {
+  box.append(el('p', 'sub', 'A Torre Eterna do dia: os 100 andares com o nível, os pokémon e o chefe de cada 10, o que é forte contra cada andar, o melhor time com os SEUS pokémon e até onde ele chega. As regras e os drops vêm do próprio jogo e se atualizam sozinhos. Só mostra: o app não sobe sozinho.'));
+  const R = torreRes;
+  if (!R && !torreLendo) { setTimeout(torreLer, 0); return; }
+  if (!R) { box.append(el('p', 'sub', 'Lendo a Torre…')); return; }
+  if (!R.ok) { box.append(el('p', 'sub', R.motivo || 'Sem dados.'), button('🔄 Tentar de novo', 'mini', () => { torreRes = null; torreLer(); })); return; }
+  const ctl = el('div', 'actions'); ctl.style.cssText = 'justify-content:flex-start;gap:6px;flex-wrap:wrap;margin:6px 0 10px';
+  for (const d of R.dias) ctl.append(button(`${d.dia === R.hoje ? 'Hoje' : torreDiaTxt(d.dia)} · ${d.nome}`, d.dia === R.dia ? 'on' : 'ghost', () => { torreDia = d.dia === R.hoje ? null : d.dia; torreRes = null; torreLer(); }));
+  ctl.append(button(torreLendo ? 'Lendo…' : '🔄', 'mini', () => torreLer()));
+  box.append(ctl);
+  box.append(el('div', 'ext-sec', `🗼 ${R.nome}${R.dia === R.hoje ? ' — hoje' : ` — dia ${torreDiaTxt(R.dia)}`}`));
+  const g = R.regras || {};
+  const custo = (g.custos || []).map((c) => `andar ${c.alvo}: ${c.custo}`).join(' · ');
+  const vale = R.dia === R.hoje ? `A Torre de hoje vale até ${new Date(R.viradaEm).toLocaleString('pt-BR', { weekday: 'short', hour: '2-digit', minute: '2-digit' })}.` : `Esta rotação vale até as 18:00 do dia ${torreDiaTxt(R.dia)}.`;
+  box.append(el('p', 'sub', `${vale} Custo em Boss Token por alvo: ${custo || '—'}. Dá para entrar uma vez por dia.`));
+  // 📜 Regras de agora, lidas do jogo.
+  // Recolhível: aberto na primeira vez; depois lembra a escolha.
+  const rg = el('details', 'card tw-regras');
+  let aberto = true; try { aberto = localStorage.getItem('torreRegras') !== '0'; } catch {}
+  rg.open = aberto;
+  rg.ontoggle = () => { try { localStorage.setItem('torreRegras', rg.open ? '1' : '0'); } catch {} };
+  rg.append(el('summary', null, '📜 Regras da Torre agora (do próprio jogo)'));
+  const li = (t) => rg.append(el('span', 'sub', t));
+  if (g.xp) li(`⭐ XP ×${g.xp} para todo pokémon derrotado na Torre${g.xpChefe ? ` (chefe: ×${g.xpChefe})` : ''}.`);
+  if (g.hpChefe) li(`👑 Chefes com ${g.hpChefe}× a vida.`);
+  if (g.cura || g.revive || g.aoe) li(`👑 Depois de um chefe${g.escolhaChefeS ? `, ${g.escolhaChefeS} s para escolher` : ''}: Curar a equipe (+${g.cura}% da vida máxima em cada um de pé), Reviver um pokémon (volta com ${g.revive}% da vida, até o fim da subida) ou AoE ${g.aoe}×${g.aoe} (os golpes de um pokémon acertam o alvo e a área em volta). Sem escolha, fica ${g.padraoChefe === 'cura' ? 'a cura' : (g.padraoChefe || 'a padrão')}.`);
+  if (g.dano || g.defesa) li(`🧱 Depois de um andar comum${g.escolhaComumS ? `, ${g.escolhaComumS} s` : ''}: +${g.dano}% de dano ou −${g.defesa}% de dano recebido, só no andar seguinte. Sem escolha, fica ${g.padraoComum === 'dano' ? 'o dano' : (g.padraoComum || 'o padrão')}.`);
+  if (g.captura) li(`✨ +${g.captura}% de captura e de shiny na Torre, por cima dos seus boosts.`);
+  li('🔁 Cooldown rotativo: na Torre, a recarga dos golpes continua quando você troca de pokémon (quem sai de campo volta com a recarga andada).');
+  box.append(rg);
+  const res = el('div', 'card tw-res');
+  const faltam = R.alvo && R.tokens < R.custoAlvo ? ' ⚠ Faltam Boss Tokens para este alvo.' : '';
+  res.append(el('b', null, R.alvo ? `🎯 Alvo sugerido: andar ${R.alvo} · custa ${R.custoAlvo} Boss Token${R.custoAlvo > 1 ? 's' : ''} (você tem ${fmt(R.tokens)})` : '🎯 Seu time ainda não chega no andar 10'),
+    el('span', 'sub', `Seu time (média dos 5 mais altos) está no Nv ${fmt(R.nivelTime)}: no mesmo nível ou acima até o andar ${R.ultimo || '—'}. É uma estimativa pelo nível — a vantagem de tipo do time daqui de baixo ajuda a passar um pouco além.${faltam}`));
+  box.append(res);
+  box.append(el('div', 'ext-sec', '👥 Melhor time com os seus pokémon'));
+  const tl = el('div', 'tw-times');
+  for (const t of R.times) {
+    const it = el('div', 'rz-item');
+    const lin = el('div', 'tw-time');
+    for (const m of t.time) { const p = el('span', 'tw-pk'); try { p.append(retratoEl(m.speciesId, 44, null, m.nome)); } catch {} p.append(el('span', null, `${m.shiny ? '✨ ' : ''}${m.nome}`), el('span', 'sub', `Nv ${fmt(m.level)}`)); lin.append(p); }
+    it.append(el('b', null, `${t.de === t.ate ? `Andar ${t.de}` : `Andares ${t.de} a ${t.ate}`} · vantagem média ${torreNum(t.media)}×`), lin);
+    tl.append(it);
+  }
+  box.append(tl);
+  box.append(el('div', 'ext-sec', '🧱 Andares'));
+  if (torreFaixa == null) torreFaixa = Math.min(9, Math.floor((R.ultimo || 0) / 10));
+  const fx = el('div', 'actions'); fx.style.cssText = 'justify-content:flex-start;gap:4px;flex-wrap:wrap;margin:4px 0 8px';
+  for (let f = 0; f < 10; f++) fx.append(button(`${f * 10 + 1}–${f * 10 + 10}`, !torreSoChefes && torreFaixa === f ? 'on' : 'ghost', () => { torreFaixa = f; torreSoChefes = false; renderPve(); }));
+  fx.append(button('👑 Só os chefes', torreSoChefes ? 'on' : 'ghost', () => { torreSoChefes = !torreSoChefes; renderPve(); }));
+  box.append(fx);
+  const lista = torreSoChefes ? R.andares.filter((a) => a.tipo !== 'comum') : R.andares.slice(torreFaixa * 10, torreFaixa * 10 + 10);
+  const pct = (v) => { const p = v * 100; return `${torreNum(p >= 1 ? Math.round(p * 100) / 100 : Number(p.toPrecision(2)))}%`; };
+  const grade = el('div', 'tw-grade');
+  for (const a of lista) {
+    const it = el('div', `tw-and${a.tipo !== 'comum' ? ' chefe' : ''}${a.alcanca ? '' : ' longe'}`);
+    const cab = el('div', 'tw-cab');
+    const qual = a.tipo === 'comum' ? `${fmt(a.qtd)} pokémon` : a.tipo === 'topo' ? 'chefe final' : `chefe + acompanhantes${a.tema ? ` · tema ${a.tema}` : ''}`;
+    const tt = el('div'); tt.append(el('b', null, `${a.tipo === 'topo' ? '🏁 Topo' : a.tipo === 'chefe' ? '👑 Chefe' : 'Andar'}`), el('div', 'sub', `Nv ${fmt(a.nivel)} · ${qual}`));
+    cab.append(el('span', 'tw-num', String(a.andar)), tt);
+    if (a.alcanca) cab.append(el('span', 'tw-ok', '✓ no seu nível'));
+    const pks = el('div', 'tw-time');
+    for (const e of a.esp) { const p = el('span', `tw-pk${e.chefe ? ' ch' : ''}`); try { p.append(retratoEl(e.id, e.chefe ? 52 : 40, (e.tipos || [])[0], e.nome)); } catch {} p.append(el('span', null, `${e.chefe ? '👑 ' : ''}${e.nome}`), torreTipos(e.tipos)); pks.append(p); }
+    const fz = el('div', 'tw-fz');
+    if (a.fortes.length) fz.append(el('span', 'sub', 'Forte contra: '), torreTipos(a.fortes, true));
+    if (a.evitar.length) fz.append(el('span', 'sub', ' · Evite: '), torreTipos(a.evitar, true));
+    if (a.meu) fz.append(el('span', 'sub', ` · Seu melhor: ${a.meu.nome} Nv ${fmt(a.meu.level)} (${torreNum(a.meu.x)}×)`));
+    it.append(cab, pks, fz);
+    const dr = R.drops && R.drops[a.andar];
+    if (dr) it.append(el('div', 'sub', `🎁 Drops do chefe: ${Object.entries(dr).filter(([k]) => R.itens[k]).map(([k, v]) => `${R.itens[k]} ${pct(v)}`).join(' · ')}`));
+    grade.append(it);
+  }
+  box.append(grade);
+  box.append(el('p', 'sub', '🏆 Placar da semana: 1º lugar 50 💎 + selo · 2º a 10º 20 💎 · 11º a 100º 5 💎. Andares 20, 60 e 100 dão títulos (Aventureiro, Desbravador da Torre e O Eterno).'));
 }

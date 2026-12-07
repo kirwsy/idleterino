@@ -17,12 +17,18 @@ const fs = require('fs');
 
 // Pasta de dados alternativa (testes sem mexer na instalação de verdade).
 
-const PARTITION = 'persist:kick';
+// Várias contas (até 4): a conta 1 é a de sempre (mesma sessão, arquivo e canais "kick:..."); as outras
+// têm a sessão, a configuração e os canais delas ("kick2:...", persist:kick2, kick-2.json).
+const CONTA = Number(ctx.conta) || 1;
+const NS = CONTA > 1 ? `kick${CONTA}` : 'kick';
+const SUF = CONTA > 1 ? `-${CONTA}` : '';
+const ROTULO = CONTA > 1 ? ` (conta ${CONTA})` : '';
+const PARTITION = CONTA > 1 ? `persist:kick${CONTA}` : 'persist:kick';
 const KICK = 'https://kick.com';
 const POLL_MS = 60 * 1000;
 const PLAYER_CHECK_MS = 30 * 1000;
 
-const configPath = () => path.join(app.getPath('userData'), 'kick.json');
+const configPath = () => path.join(app.getPath('userData'), `kick${SUF}.json`);
 const DEFAULT_CONFIG = {
   channels: [
     'yetz', 'biscoitao', 'surskity', 'tftoddy', 'techzz', 'clovaobengalalol', 'axt', 'yulla', 'faturetosl',
@@ -83,7 +89,7 @@ const watchers = new Map(); // slug -> BrowserWindow
 const status = new Map();   // slug -> { live, viewers, chatroomId, title, points, watchedMs, watchingSince, error }
 
 function send(channel, payload) {
-  ctx.send('kick:' + channel, payload);
+  ctx.send(`${NS}:${channel}`, payload);
 }
 
 // Anúncios e rastreadores de terceiros: não fazem parte da live e só gastam memória/CPU.
@@ -109,6 +115,8 @@ const ALLOWED_PERMISSIONS = new Set(['fullscreen', 'clipboard-sanitized-write'])
 function setupSession() {
   const ses = session.fromPartition(PARTITION);
   ses.setSpellCheckerEnabled(false);
+  // Sem a janela de chave de acesso (passkey) do Windows no login: ver sem-chave-de-acesso.js.
+  try { ses.registerPreloadScript({ type: 'frame', id: 'sem-chave-de-acesso', filePath: path.join(__dirname, 'sem-chave-de-acesso.js') }); } catch {}
   // Câmera, microfone, localização e afins: nenhuma página precisa disso aqui.
   ses.setPermissionRequestHandler((_wc, permission, cb) => cb(ALLOWED_PERMISSIONS.has(permission)));
   ses.webRequest.onBeforeRequest({ urls: ['*://*/*'] }, (details, cb) => {
@@ -137,14 +145,16 @@ function lowestQualityOnly(playlist) {
 
 // Só a Kick e as páginas de login que ela usa abrem no app: nada de site de fora na mesma
 // sessão que guarda o login. Pop-ups de login abrem numa janela normal com a mesma sessão.
-const TRUSTED_DOMAINS = ['kick.com', 'google.com', 'accounts.youtube.com', 'apple.com', 'discord.com'];
-const GOOGLE_REGIONAL = /^accounts\.google\.(com?\.)?[a-z]{2}$/; // o Google passa pelo domínio do país no login
+const TRUSTED_DOMAINS = ['kick.com', 'google.com', 'accounts.youtube.com', 'apple.com', 'discord.com', 'x.com', 'twitter.com'];
+// Depois da senha, o Google passa pelo domínio do país (accounts.google.com.br) e carrega arquivos de outros endereços dele.
+// Sem isso o login com Google travava no "Avançar" (relato com vídeo, 03/12/2026).
+const GOOGLE_CONTA = /(^|\.)google\.(com?\.)?[a-z]{2,3}$|(^|\.)(gstatic\.com|googleusercontent\.com)$/;
 
 function isTrustedUrl(url) {
   if (url === 'about:blank') return true;
   try {
     const { protocol, hostname } = new URL(url);
-    return protocol === 'https:' && (GOOGLE_REGIONAL.test(hostname)
+    return protocol === 'https:' && (GOOGLE_CONTA.test(hostname)
       || TRUSTED_DOMAINS.some((d) => hostname === d || hostname.endsWith(`.${d}`)));
   } catch { return false; }
 }
@@ -165,14 +175,24 @@ function loadApi(url) {
   return apiReady;
 }
 
+// Conta extra (2 a 4) sem login não precisa da página leitora (~75 MB cada, medido em 03/12/2026): ela só existe
+// enquanto a conta está logada ou com o login aberto, e fecha sozinha se a conta sair. A conta 1 fica como sempre.
+const semLeitor = () => CONTA > 1 && !loggedIn;
+function garantirApi() { if (!apiWin || apiWin.isDestroyed()) createApiWindow(); return apiReady; }
+function soltarApi() {
+  if (CONTA === 1 || !apiWin || apiWin.isDestroyed() || apiWin.isVisible()) return;
+  apiWin.destroy(); apiWin = null; apiReady = null;
+}
+const apiLivre = () => !!apiWin && !apiWin.isDestroyed() && !apiWin.isVisible();
+
 function createApiWindow() {
   apiWin = new BrowserWindow({
-    width: 1100, height: 800, show: false, title: 'Kick — login', autoHideMenuBar: true,
+    width: 1100, height: 800, show: false, title: `Kick — login${ROTULO}`, autoHideMenuBar: true,
     webPreferences: { partition: PARTITION, backgroundThrottling: false },
   });
   apiWin.webContents.setAudioMuted(true);
   // Sem internet ou com a Kick fora do ar: tenta de novo sozinho. Nunca durante o login.
-  const retryApi = () => setTimeout(() => { if (!apiWin.isVisible()) loadApi(LIGHT_URL); }, 30 * 1000);
+  const retryApi = () => setTimeout(() => { if (apiLivre()) loadApi(LIGHT_URL); }, 30 * 1000);
   apiWin.webContents.on('did-fail-load', (_e, code, _desc, _url, isMainFrame) => {
     if (isMainFrame && code !== -3) retryApi();
   });
@@ -189,7 +209,7 @@ function createApiWindow() {
 
 // Loja de pontos: o chat popout oficial da Kick, que tem o saldo e as recompensas do canal.
 const storeWindows = new Map();
-function openStore(slug, title = `Pontos — ${slug}`) {
+function openStore(slug, title = `Pontos — ${slug}${ROTULO}`) {
   let win = storeWindows.get(slug);
   if (win && !win.isDestroyed()) { win.show(); win.focus(); return; }
   win = new BrowserWindow({
@@ -216,7 +236,7 @@ function openNextStore() {
   seq.current = slug;
   seq.done++;
   const name = (status.get(slug) || {}).displayName || slug;
-  openStore(slug, `Pontos — ${name} (${seq.done} de ${seq.total})`);
+  openStore(slug, `Pontos — ${name}${ROTULO} (${seq.done} de ${seq.total})`);
   send('status', snapshot());
 }
 
@@ -319,7 +339,7 @@ function makeInvisible(win) {
 function startWatcher(slug) {
   if (watchers.has(slug)) return;
   const win = new BrowserWindow({
-    width: 480, height: 270, x: 0, y: 0, show: false, title: `Kick — ${slug}`, autoHideMenuBar: true,
+    width: 480, height: 270, x: 0, y: 0, show: false, title: `Kick — ${slug}${ROTULO}`, autoHideMenuBar: true,
     type: 'toolbar', skipTaskbar: true, focusable: false, opacity: 0,
     icon: path.join(__dirname, '..', 'build', 'icon.png'),
     webPreferences: { partition: PARTITION, backgroundThrottling: false, spellcheck: false },
@@ -485,7 +505,7 @@ function activeBonuses(now = Date.now()) {
   const byKind = bonusIntervals();
   return KINDS.map((k) => {
     const cur = (byKind[k.kind] || []).find((i) => i.start <= now && i.end > now);
-    const game = gameEnd(k.kind, now);
+    const game = CONTA === 1 ? gameEnd(k.kind, now) : null; // contas 2 a 4: as compras delas
     // O jogo sabe o tempo certo; sem conta do PokeIdle aberta, vale a conta do app.
     return { kind: k.kind, cost: k.per, name: k.name, endsAt: game || (cur ? cur.end : null), fromGame: !!game };
   });
@@ -616,6 +636,208 @@ async function refreshChannel(slug) {
   status.set(slug, s);
 }
 
+// ---------- Pegar boosts (resgate do bônus do PokeIdle em todos os canais) ----------
+// O dono, 03/12/2026: "um botão pegar boosts de 200 pontos em todas as lives, e uma caixinha onde escolhe qual boost".
+// Faz o que a pessoa faria: abre a loja oficial do canal (o chat popout) numa janela oculta, abre os pontos, clica na
+// recompensa do bônus escolhido (tipo + horas: "XP", "XP (3h)"…) e confirma. Um canal por vez. Só conta como pego quando
+// o saldo do canal cai pelo menos o preço (a queda também registra a compra, ver refreshChannel). Log em resgate-log.
+const redeemQueue = [];
+let redeemBusy = null;
+const lastRedeemTry = new Map();
+const redeemResults = [];
+const REDEEM_AUTO_RETRY_MS = 10 * 60 * 1000;
+const KIND_RE = { xp: '\\bXP\\b', capture: 'capture', lure: 'lure|shiny' }; // o Lure também aparece como "Shiny Boost"
+
+function queueRedeemAll(value, auto = false) {
+  const target = parseTarget(value);
+  if (!target || !loggedIn) return 0;
+  const cost = targetCost(target);
+  let n = 0;
+  for (const slug of config.channels) {
+    const s = status.get(slug) || {};
+    if ((s.points || 0) < cost) continue;
+    if (redeemBusy === slug || redeemQueue.some((q) => q.slug === slug)) continue;
+    if (auto && Date.now() - (lastRedeemTry.get(slug) || 0) < REDEEM_AUTO_RETRY_MS) continue;
+    redeemQueue.push({ slug, target });
+    n++;
+  }
+  if (n) runRedeemQueue();
+  return n;
+}
+
+async function runRedeemQueue() {
+  if (redeemBusy) return;
+  const item = redeemQueue.shift();
+  if (!item) { send('status', snapshot()); return; }
+  redeemBusy = item.slug;
+  send('status', snapshot());
+  try { await (ctx.umPorVez ? ctx.umPorVez(() => redeemOne(item)) : redeemOne(item)); } catch {}
+  redeemBusy = null;
+  runRedeemQueue();
+}
+
+// Na página da loja: abre os pontos, acha a recompensa do tipo e das horas pedidas e confirma.
+const CLICK_REWARD = (kind, hours) => `new Promise((done) => {
+  const K = new RegExp(${JSON.stringify(KIND_RE[kind])}, 'i'), H = ${Number(hours)};
+  const visivel = (e) => !!(e && e.getClientRects().length);
+  const clicavel = (e) => e.closest('button, [role="button"]') || e;
+  const horasDe = (txt) => { const m = /\\((\\d+)\\s*h\\)/i.exec(txt); return m ? Number(m[1]) : 1; };
+  let fase = 0, n = 0, total = 0;
+  const t = setInterval(() => {
+    n++; total++;
+    if (fase === 0) {
+      const bts = [...document.querySelectorAll('button')].filter(visivel);
+      const b = bts.find((x) => /pontos|points|recompensa|reward/i.test((x.getAttribute('aria-label') || '') + ' ' + (x.title || '') + ' ' + (x.getAttribute('data-testid') || '')));
+      if (b) { b.click(); fase = 1; n = 0; }
+    } else if (fase === 1) {
+      const folhas = [...document.querySelectorAll('p, span, div, button')].filter((e) => visivel(e) && e.textContent.length < 80 && ![...e.children].some((c) => c.textContent === e.textContent));
+      const alvo = folhas.find((e) => K.test(e.textContent) && /15\\s*%|pokeidle|b[oô]nus/i.test(e.textContent) && horasDe(e.textContent) === H);
+      if (alvo) { clicavel(alvo).click(); fase = 2; n = 0; } else if (n >= 12) { fase = 0; n = 0; }
+    } else if (fase === 2) {
+      const ok = [...document.querySelectorAll('button')].find((b) => visivel(b) && !b.disabled && /resgatar|redeem|confirmar|confirm/i.test(b.textContent || '') && !/cancel/i.test(b.textContent || ''));
+      if (ok) { ok.click(); clearInterval(t); return done({ ok: true, fase: 3 }); }
+    }
+    if (total > 90) { clearInterval(t); done({ ok: false, fase }); }
+  }, 500);
+})`;
+
+async function redeemOne({ slug, target }) {
+  lastRedeemTry.set(slug, Date.now());
+  const cost = targetCost(target);
+  await refreshChannel(slug).catch(() => {});
+  const s = status.get(slug) || {};
+  const antes = s.points || 0;
+  if (antes < cost) return false;
+  const started = Date.now();
+  const win = new BrowserWindow({
+    width: 420, height: 720, x: 0, y: 0, show: false, skipTaskbar: true, focusable: false, type: 'toolbar', opacity: 0,
+    webPreferences: { partition: PARTITION, backgroundThrottling: false, spellcheck: false },
+  });
+  win.webContents.setAudioMuted(true);
+  win.setIgnoreMouseEvents(true);
+  if (isMac) { win.setOpacity(0.01); win.setHiddenInMissionControl(true); } // igual às lives ocultas
+  if (!isLinux) win.showInactive();
+  let result = { ok: false };
+  try {
+    await withTimeout(win.loadURL(`${KICK}/popout/${slug}/chat`), 45 * 1000);
+    result = await withTimeout(win.webContents.executeJavaScript(CLICK_REWARD(target.kind, target.hours)), 60 * 1000);
+    if (result.ok) await new Promise((r) => setTimeout(r, 4000)); // deixa a Kick descontar antes de conferir
+  } catch (e) {
+    result = { ok: false, error: String(e.message || e) };
+  } finally {
+    if (!win.isDestroyed()) win.destroy();
+  }
+  await refreshChannel(slug).catch(() => {});
+  if (configDirty) { configDirty = false; saveConfig(); }
+  const depois = (status.get(slug) || {}).points;
+  const pego = !!result.ok && depois != null && antes - depois >= cost * 0.9;
+  const name = s.displayName || slug;
+  redeemResults.push({ t: Date.now(), slug, name, kind: target.kind, hours: target.hours, cost, ok: pego });
+  if (redeemResults.length > 20) redeemResults.shift();
+  send('toast', pego ? `🛒 ${name}${ROTULO}: ${targetName(target)} resgatado (−${cost} pts)` : `⚠ ${name}${ROTULO}: não deu para resgatar ${targetName(target)}. Abra a Loja para pegar à mão.`);
+  try {
+    const file = path.join(app.getPath('userData'), `resgate-log-kick${SUF}.jsonl`);
+    if (fs.existsSync(file) && fs.statSync(file).size > 1024 * 1024) fs.renameSync(file, file + '.old');
+    fs.appendFileSync(file, JSON.stringify({ t: new Date().toISOString(), slug, kind: target.kind, hours: target.hours, cost, antes, depois, ms: Date.now() - started, ...result }) + '\n');
+  } catch {}
+  send('status', snapshot());
+  return pego;
+}
+
+// Preço do pacote (na Kick é o mesmo em todos os canais: o do jogo).
+const precoNoCanal = (_slug, target) => targetCost(target);
+
+// ---------- ⚡ Bônus automático por prioridade (04/12/2026, ideia do Gabriel no Discord) ----------
+// Cada bônus (XP, Capture, Lure) tem liga/desliga, as horas do pacote e uma posição na fila (1º, 2º, 3º). A cada leitura,
+// o bônus mais prioritário que está desligado ou acaba em menos de 5 min é renovado UMA vez, no canal com mais pontos
+// que vende o pacote. Um bônus de prioridade menor só usa um canal se, depois, os de prioridade maior ainda tiverem quem
+// pague a próxima renovação: os pontos vão primeiro para o que importa mais e o bônus nunca fica desligado à toa.
+const AUTO_PADRAO = { on: false, ordem: ['xp', 'capture', 'lure'], ligados: { xp: true, capture: false, lure: false } };
+const RENOVA_MS = 5 * 60 * 1000;
+const AUTO_RETRY_MS = 10 * 60 * 1000;
+const autoTentou = new Map(); // tipo -> quando a última renovação foi pedida
+function autoCfg() {
+  const c = config.autoBonus || {};
+  const ordem = Array.isArray(c.ordem) && c.ordem.length === KINDS.length && KINDS.every((k) => c.ordem.includes(k.kind)) ? c.ordem : AUTO_PADRAO.ordem;
+  const horas = {};
+  for (const k of KINDS) horas[k.kind] = HOURS.includes(Number((c.horas || {})[k.kind])) ? Number(c.horas[k.kind]) : 1;
+  return { on: !!c.on, ordem: [...ordem], ligados: { ...AUTO_PADRAO.ligados, ...(c.ligados || {}) }, horas };
+}
+function fimBonus(kind, now = Date.now()) {
+  const b = activeBonuses(now).find((x) => x.kind === kind);
+  return b && b.endsAt && b.endsAt > now ? b.endsAt : null;
+}
+// 🎯 Pacote com preço só dele (04/12/2026): o jogo identifica o bônus pelo PREÇO (manda para o app só o tipo e o preço de
+// 1 h). Shiny 3 h = XP 10 h = 3.000: o Shiny Boost 3 h comprado em kennzy virou +10 h de XP. Então o app nunca compra um
+// pacote que empata em preço com outro bônus naquele canal: usa o pacote mais próximo que tenha preço único (no empate de
+// distância, o menor). Assim o jogo sempre credita o bônus certo.
+function pacoteSeguro(slug, kind, horas) {
+  const empata = (h) => { const p = precoNoCanal(slug, { kind, hours: h }); if (p == null) return true; for (const k2 of KINDS) { if (k2.kind === kind) continue; for (const h2 of HOURS) if (precoNoCanal(slug, { kind: k2.kind, hours: h2 }) === p) return true; } return false; };
+  const ordem = [...HOURS].sort((a, b) => Math.abs(a - horas) - Math.abs(b - horas) || a - b);
+  return ordem.find((h) => !empata(h)) || null;
+}
+function autoPagantes(c, kind, saldo, sem = {}) {
+  return config.channels.filter((slug) => {
+    const h = pacoteSeguro(slug, kind, c.horas[kind]);
+    const p = h ? precoNoCanal(slug, { kind, hours: h }) : null;
+    return p != null && (saldo.get(slug) || 0) - (slug === sem.slug ? sem.custo : 0) >= p;
+  });
+}
+function autoBonusTick() {
+  const c = autoCfg();
+  if (!c.on || !loggedIn || redeemBusy || redeemQueue.length) return;
+  const now = Date.now();
+  const ativos = c.ordem.filter((k) => c.ligados[k]);
+  const saldo = new Map(config.channels.map((slug) => [slug, (status.get(slug) || {}).points || 0]));
+  for (let i = 0; i < ativos.length; i++) {
+    const kind = ativos[i];
+    const fim = fimBonus(kind, now);
+    if (fim && fim - now > RENOVA_MS) continue;
+    if (now - (autoTentou.get(kind) || 0) < AUTO_RETRY_MS) continue;
+    const acima = ativos.slice(0, i);
+    // Primeiro os canais que vendem EXATAMENTE o pacote escolhido; outro pacote (o mais perto com preço único) só se
+    // nenhum canal vender o escolhido.
+    const todos = autoPagantes(c, kind, saldo).sort((a, b) => saldo.get(b) - saldo.get(a));
+    const exatos = todos.filter((s) => pacoteSeguro(s, kind, c.horas[kind]) === c.horas[kind]);
+    const cands = exatos.length ? exatos : todos;
+    // Reserva: um bônus acima que hoje tem quem pague precisa continuar tendo depois desta compra.
+    const slug = cands.find((s) => {
+      const custo = precoNoCanal(s, { kind, hours: pacoteSeguro(s, kind, c.horas[kind]) });
+      return acima.every((k) => !autoPagantes(c, k, saldo).length || autoPagantes(c, k, saldo, { slug: s, custo }).length);
+    });
+    if (!slug) continue;
+    autoTentou.set(kind, now);
+    redeemQueue.push({ slug, target: { kind, hours: pacoteSeguro(slug, kind, c.horas[kind]) }, auto: true });
+    runRedeemQueue();
+    return;
+  }
+}
+// Resumo para a tela: o estado de cada bônus na ordem da fila.
+function autoSnapshot() {
+  const c = autoCfg();
+  const now = Date.now();
+  const saldo = new Map(config.channels.map((slug) => [slug, (status.get(slug) || {}).points || 0]));
+  const fila = redeemQueue.concat(redeemBusy ? [{ slug: redeemBusy }] : []);
+  const bonus = c.ordem.map((kind) => {
+    const b = activeBonuses(now).find((x) => x.kind === kind) || {};
+    const pag = autoPagantes(c, kind, saldo);
+    const precos = config.channels.map((slug) => precoNoCanal(slug, { kind, hours: c.horas[kind] })).filter((x) => x != null);
+    // Preço igual ao de outro bônus (ex.: Lure 3 h = XP 10 h = 3.000): o jogo pode contar como o outro. Visto em 04/12/2026:
+    // o Shiny Boost 3 h comprado em kennzy virou +10 h de XP no jogo.
+    const colide = (h) => { for (const slug of config.channels) { const p = precoNoCanal(slug, { kind, hours: h }); if (p == null) continue; for (const k2 of KINDS) { if (k2.kind === kind) continue; for (const h2 of HOURS) if (precoNoCanal(slug, { kind: k2.kind, hours: h2 }) === p) return `${KIND[k2.kind].name.replace('+15% ', '')} ${h2} h`; } } return null; };
+    const empates = Object.fromEntries(HOURS.map((h) => [h, colide(h)]));
+    return {
+      kind, nome: KIND[kind].name, ligado: !!c.ligados[kind], horas: c.horas[kind],
+      endsAt: b.endsAt && b.endsAt > now ? b.endsAt : null, fromGame: !!b.fromGame,
+      canais: pag.length, preco: precos.length ? Math.min(...precos) : null,
+      pegando: fila.some((q) => q.target && q.target.kind === kind),
+      empates,
+    };
+  });
+  const pontos = [...saldo.values()].reduce((t, p) => t + p, 0);
+  return { on: c.on, bonus, pontos, canaisComPontos: [...saldo.values()].filter((p) => p > 0).length };
+}
+
 // Confere cada live oculta: aviso +18 (só a pessoa pode confirmar) e estado do player, para o
 // histórico. O tempo do vídeo NÃO indica se a live conta: no player da Kick ele fica em 0–1 s
 // mesmo com os pontos subindo, então quem diz se está valendo é o saldo (ver lastGainAt).
@@ -674,7 +896,7 @@ function logHistory() {
     mainFocused: !!mainWin && mainWin.isFocused(), loggedIn, memoryMB: snapshot().memoryMB,
     maxWatchers: config.maxWatchers, limitTest: limitTestSnapshot(), channels,
   });
-  const file = path.join(app.getPath('userData'), 'points-log.jsonl');
+  const file = path.join(app.getPath('userData'), CONTA > 1 ? `kick-points-log${SUF}.jsonl` : 'points-log.jsonl');
   // Troca de arquivo aos 5 MB. Se a troca falhar (Windows), o registro não pode parar: começa um arquivo limpo.
   try {
     if (fs.existsSync(file) && fs.statSync(file).size > 5 * 1024 * 1024) {
@@ -734,7 +956,7 @@ const RECYCLE_MS = 6 * 60 * 60 * 1000;
 
 const celularAtivo = () => !!(ctx.celularAtivo && ctx.celularAtivo('kick'));
 ctx.aoCelular = ctx.aoCelular || {};
-ctx.aoCelular.kick = () => { try { reconcileWatchers(); send('status', snapshot()); } catch {} };
+{ const antes = ctx.aoCelular.kick; ctx.aoCelular.kick = () => { if (antes) antes(); try { reconcileWatchers(); send('status', snapshot()); } catch {} }; }
 function reconcileWatchers() {
   const now = Date.now();
   // Sem login a Kick não dá pontos: abrir live só gastaria memória.
@@ -876,7 +1098,9 @@ function limitTestSnapshot() {
 function snapshot() {
   const now = Date.now();
   return {
-    noCelular: celularAtivo(),
+    conta: CONTA, noCelular: celularAtivo(),
+    autoBonus: autoSnapshot(),
+    redeem: { busy: redeemBusy, queue: redeemQueue.length, auto: { on: false, target: '', ...(config.autoRedeem || {}) }, ultimos: redeemResults.slice(-6).reverse() },
     farming: config.farming,
     maxWatchers: config.maxWatchers,
     lowQuality: config.lowQuality,
@@ -890,7 +1114,7 @@ function snapshot() {
     notifyChat: config.notifyChat,
     sleepMode: config.sleepMode,
     favorites: config.favorites,
-    username,
+    username, userAvatar: loggedIn ? userAvatar : null,
     version: app.getVersion(),
     intro: config.lastSeenVersion === app.getVersion() ? null : (firstRun ? 'welcome' : 'news'),
     bonuses: activeBonuses(now),
@@ -929,12 +1153,14 @@ let pollStartedAt = 0;
 let loggedIn = false;
 // Nome da conta logada: o chat destaca quando alguém menciona você.
 let username = null;
+let userAvatar = null; // foto da conta conectada (aba da conta e topo da página)
 async function fetchUsername() {
   for (const p of ['/api/v1/user', '/api/v2/user']) {
     try {
       const { status: code, json } = await kickFetch(p);
       const name = code === 200 && json && (json.username || (json.user && json.user.username));
-      if (name) return String(name);
+      const foto = json && (json.profile_pic || json.profilepic || (json.user && (json.user.profile_pic || json.user.profilepic)));
+      if (name) { userAvatar = typeof foto === 'string' && /^https:\/\//.test(foto) ? foto : null; return String(name); }
     } catch {}
   }
   return null;
@@ -953,13 +1179,16 @@ async function poll() {
   pollStartedAt = startedAt;
   try {
     loggedIn = !!(await sessionToken());
-    await withTimeout(apiReady, 5 * 1000); // sem a página da Kick não há o que consultar agora
+    if (semLeitor()) { soltarApi(); username = null; send('status', snapshot()); updateTray(); return; }
+    await withTimeout(garantirApi(), 20 * 1000); // sem a página da Kick não há o que consultar agora
     if (!loggedIn) username = null;
     else if (!username) username = await fetchUsername();
     for (const slug of config.channels) await refreshChannel(slug);
+    // "Pegar boosts sozinho": canal que alcançou o preço do boost escolhido resgata na hora.
+    autoBonusTick();
     if (configDirty) { configDirty = false; saveConfig(); }
     // Nenhum canal respondeu: a página de consulta pode ter ficado velha, então renova.
-    if (config.channels.length && config.channels.every((slug) => (status.get(slug) || {}).error) && !apiWin.isVisible()) {
+    if (config.channels.length && config.channels.every((slug) => (status.get(slug) || {}).error) && apiLivre()) {
       loadApi(LIGHT_URL);
     }
     resetGainsOnNewDay();
@@ -985,7 +1214,7 @@ async function poll() {
     // morreu sem avisar (PC suspendeu, rede caiu), ela nunca mais responde e toda rodada pararia
     // aqui: depois de 2 falhas seguidas, recarrega a página.
     pollFailures++;
-    if (pollFailures >= 2 && apiWin && !apiWin.isDestroyed() && !apiWin.isVisible()) { pollFailures = 0; loadApi(LIGHT_URL); }
+    if (pollFailures >= 2 && apiWin && !apiWin.isDestroyed() && apiLivre()) { pollFailures = 0; loadApi(LIGHT_URL); }
   } finally { if (pollStartedAt === startedAt) polling = false; }
 }
 
@@ -1014,20 +1243,20 @@ const updateTray = () => ctx.updateTray();
 
 function recoverAfterResume() {
   for (const slug of [...watchers.keys()]) if (!isShown(slug)) stopWatcher(slug);
-  if (!apiWin.isVisible()) loadApi(LIGHT_URL);
+  if (apiLivre()) loadApi(LIGHT_URL);
   setTimeout(poll, 15 * 1000);
 }
 
 // Atualização automática pelo GitHub Releases. A versão portátil não se atualiza sozinha.
-ipcMain.handle('kick:state:get', () => snapshot());
-ipcMain.handle('kick:gainDisplay:set', (_e, v) => { config.gainDisplay = ['watching', 'always', 'never'].includes(v) ? v : 'watching'; saveConfig(); return snapshot(); });
-ipcMain.handle('kick:gains:reset', () => { for (const s of status.values()) s.gainShown = 0; return snapshot(); });
-ipcMain.handle('kick:channels:add', async (_e, slug) => {
+ipcMain.handle(`${NS}:state:get`, () => snapshot());
+ipcMain.handle(`${NS}:gainDisplay:set`, (_e, v) => { config.gainDisplay = ['watching', 'always', 'never'].includes(v) ? v : 'watching'; saveConfig(); return snapshot(); });
+ipcMain.handle(`${NS}:gains:reset`, () => { for (const s of status.values()) s.gainShown = 0; return snapshot(); });
+ipcMain.handle(`${NS}:channels:add`, async (_e, slug) => {
   slug = String(slug || '').trim().toLowerCase().replace(/^https?:\/\/(www\.)?kick\.com\//, '').replace(/[^a-z0-9_-]/g, '');
   if (slug && !config.channels.includes(slug)) { config.channels.push(slug); saveConfig(); poll(); }
   return snapshot();
 });
-ipcMain.handle('kick:channels:remove', (_e, slug) => {
+ipcMain.handle(`${NS}:channels:remove`, (_e, slug) => {
   config.channels = config.channels.filter((c) => c !== slug);
   // Tirou: não volta sozinho (nem sendo canal oficial do PokeIdle) e sai dos favoritos.
   config.seenDefaults = [...new Set([...(config.seenDefaults || []), slug])];
@@ -1035,34 +1264,34 @@ ipcMain.handle('kick:channels:remove', (_e, slug) => {
   stopWatcher(slug); status.delete(slug); saveConfig();
   return snapshot();
 });
-ipcMain.handle('kick:farming:set', (_e, on) => { setFarming(on); return snapshot(); });
-ipcMain.handle('kick:notifyBonus:set', (_e, on) => { config.notifyBonus = !!on; saveConfig(); return snapshot(); });
-ipcMain.handle('kick:notifyChat:set', (_e, on) => { config.notifyChat = !!on; saveConfig(); return snapshot(); });
-ipcMain.handle('kick:sleepMode:set', (_e, on) => { config.sleepMode = !!on; saveConfig(); return snapshot(); });
-ipcMain.handle('kick:favorite:toggle', (_e, slug) => {
+ipcMain.handle(`${NS}:farming:set`, (_e, on) => { setFarming(on); return snapshot(); });
+ipcMain.handle(`${NS}:notifyBonus:set`, (_e, on) => { config.notifyBonus = !!on; saveConfig(); return snapshot(); });
+ipcMain.handle(`${NS}:notifyChat:set`, (_e, on) => { config.notifyChat = !!on; saveConfig(); return snapshot(); });
+ipcMain.handle(`${NS}:sleepMode:set`, (_e, on) => { config.sleepMode = !!on; saveConfig(); return snapshot(); });
+ipcMain.handle(`${NS}:favorite:toggle`, (_e, slug) => {
   if (!config.channels.includes(slug)) return snapshot();
   config.favorites = config.favorites.includes(slug) ? config.favorites.filter((s) => s !== slug) : [...config.favorites, slug];
   saveConfig();
   return snapshot();
 });
-ipcMain.handle('kick:purchase:add', (_e, key) => {
+ipcMain.handle(`${NS}:purchase:add`, (_e, key) => {
   const kind = KIND[key] ? key : KIND_BY_COST[key];
   if (kind) { config.purchases.push({ t: Date.now(), kind, hours: 1, cost: KIND[kind].per, slug: null }); saveConfig(); }
   updateTray();
   return snapshot();
 });
-ipcMain.handle('kick:purchase:remove', (_e, t) => { config.purchases = config.purchases.filter((p) => p.t !== t); saveConfig(); updateTray(); return snapshot(); });
-ipcMain.handle('kick:stores:sequence', (_e, slugs) => {
+ipcMain.handle(`${NS}:purchase:remove`, (_e, t) => { config.purchases = config.purchases.filter((p) => p.t !== t); saveConfig(); updateTray(); return snapshot(); });
+ipcMain.handle(`${NS}:stores:sequence`, (_e, slugs) => {
   const queue = (Array.isArray(slugs) ? slugs : []).filter((s) => config.channels.includes(s));
   if (!queue.length) return snapshot();
   storeSequence = { queue, total: queue.length, done: 0, current: null };
   openNextStore();
   return snapshot();
 });
-ipcMain.handle('kick:stores:cancel', () => { if (storeSequence) storeSequence.queue = []; return snapshot(); });
-ipcMain.handle('kick:report:get', () => weeklyReport());
+ipcMain.handle(`${NS}:stores:cancel`, () => { if (storeSequence) storeSequence.queue = []; return snapshot(); });
+ipcMain.handle(`${NS}:report:get`, () => weeklyReport());
 // Salva o card do relatório como imagem (o recorte é a área do card na janela).
-ipcMain.handle('kick:report:save', async (_e, rect) => {
+ipcMain.handle(`${NS}:report:save`, async (_e, rect) => {
   const r = { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) };
   const image = await mainWin.webContents.capturePage(r);
   const { canceled, filePath } = await dialog.showSaveDialog(mainWin, {
@@ -1074,39 +1303,66 @@ ipcMain.handle('kick:report:save', async (_e, rect) => {
   fs.writeFileSync(filePath, image.toPNG());
   return filePath;
 });
-ipcMain.handle('kick:intro:done', () => { config.lastSeenVersion = app.getVersion(); firstRun = false; saveConfig(); return snapshot(); });
-ipcMain.handle('kick:maxWatchers:set', (_e, n) => {
+ipcMain.handle(`${NS}:intro:done`, () => { config.lastSeenVersion = app.getVersion(); firstRun = false; saveConfig(); return snapshot(); });
+ipcMain.handle(`${NS}:maxWatchers:set`, (_e, n) => {
   limitTest = null; // mexer na mão cancela o teste de limite
   config.maxWatchers = Math.max(1, Math.min(30, Number(n) || 1)); saveConfig(); reconcileWatchers(); return snapshot();
 });
-ipcMain.handle('kick:rotation:set', (_e, on) => { limitTest = null; config.rotation = !!on; saveConfig(); reconcileWatchers(); return snapshot(); });
-ipcMain.handle('kick:bonusTarget:set', (_e, value) => {
+ipcMain.handle(`${NS}:rotation:set`, (_e, on) => { limitTest = null; config.rotation = !!on; saveConfig(); reconcileWatchers(); return snapshot(); });
+ipcMain.handle(`${NS}:bonusTarget:set`, (_e, value) => {
   const t = parseTarget(value);
   config.bonusTarget = t ? `${t.kind}:${t.hours}` : '';
   saveConfig();
   reconcileWatchers();
   return snapshot();
 });
-ipcMain.handle('kick:limitTest:start', () => {
+ipcMain.handle(`${NS}:limitTest:start`, () => {
   if (!loggedIn && !process.env.KICKTERINO_LIMIT_AUTOSTART) return snapshot(); // sem login a Kick não dá pontos: o teste não mediria nada
   startLimitTest(); reconcileWatchers(); return snapshot(); });
-ipcMain.handle('kick:limitTest:stop', () => { stopLimitTest(); reconcileWatchers(); return snapshot(); });
-ipcMain.handle('kick:lowQuality:set', (_e, on) => {
+ipcMain.handle(`${NS}:limitTest:stop`, () => { stopLimitTest(); reconcileWatchers(); return snapshot(); });
+ipcMain.handle(`${NS}:lowQuality:set`, (_e, on) => {
   config.lowQuality = !!on; saveConfig();
   for (const win of watchers.values()) if (!win.isDestroyed() && !userOpened.has(win)) win.webContents.reload();
   return snapshot();
 });
-ipcMain.handle('kick:refresh', async () => { await poll(); return snapshot(); });
-ipcMain.handle('kick:login:show', async () => {
+ipcMain.handle(`${NS}:refresh`, async () => { await poll(); return snapshot(); });
+// Pegar boosts: resgata o pacote escolhido em todos os canais com pontos (ou liga o automático).
+ipcMain.handle(`${NS}:redeem:run`, (_e, value) => { const n = queueRedeemAll(value); return { ...snapshot(), redeemQueued: n }; });
+// ⚡ Bônus automático: ligar, ligar/desligar cada bônus, horas do pacote, subir na fila ou copiar de outra conta.
+// Limpa a lista de "Últimos resgates" da tela (o registro em resgate-log continua).
+ipcMain.handle(`${NS}:redeem:limpar`, () => { redeemResults.length = 0; return snapshot(); });
+ipcMain.handle(`${NS}:autoBonus:set`, (_e, o) => {
+  o = o || {};
+  if (o.copiar && typeof o.copiar === 'object') config.autoBonus = { on: !!o.copiar.on, ordem: o.copiar.ordem, ligados: o.copiar.ligados, horas: o.copiar.horas };
+  const c = autoCfg();
+  if ('on' in o) c.on = !!o.on;
+  if (o.ligar && KIND[o.ligar.kind]) c.ligados[o.ligar.kind] = !!o.ligar.on;
+  if (o.horas && KIND[o.horas.kind] && HOURS.includes(Number(o.horas.h))) c.horas[o.horas.kind] = Number(o.horas.h);
+  if (o.subir && KIND[o.subir]) { const i = c.ordem.indexOf(o.subir); if (i > 0) { c.ordem.splice(i, 1); c.ordem.splice(i - 1, 0, o.subir); } }
+  config.autoBonus = c;
+  if (!c.on) autoTentou.clear();
+  saveConfig();
+  autoBonusTick();
+  return snapshot();
+});
+ipcMain.handle(`${NS}:autoRedeem:set`, (_e, o) => {
+  const t = parseTarget(o && o.target);
+  config.autoRedeem = { on: !!(o && o.on) && !!t, target: t ? `${t.kind}:${t.hours}` : '' };
+  saveConfig();
+  if (config.autoRedeem.on) queueRedeemAll(config.autoRedeem.target, true);
+  return snapshot();
+});
+ipcMain.handle(`${NS}:login:show`, async () => {
+  garantirApi();
   apiWin.show(); apiWin.focus();
   await loadApi(`${KICK}/login`);
 });
 // Sair da conta: apaga cookies, cache e tudo que as páginas guardaram, inclusive o login do
 // Google, Apple ou Discord. A lista de canais e as preferências ficam.
-ipcMain.handle('kick:logout', async () => {
+ipcMain.handle(`${NS}:logout`, async () => {
   const { response } = await dialog.showMessageBox(mainWin, {
     type: 'question', buttons: ['Sair da conta', 'Cancelar'], defaultId: 1, cancelId: 1,
-    title: 'Sair da conta', message: 'Sair da conta da Kick neste PC?',
+    title: 'Sair da conta', message: `Sair da conta${CONTA > 1 ? ` ${CONTA}` : ''} da Kick neste PC?`,
     detail: 'Os dados de login salvos no app serão apagados. Para farmar de novo, será preciso entrar outra vez.',
   });
   if (response !== 0) return snapshot();
@@ -1118,13 +1374,13 @@ ipcMain.handle('kick:logout', async () => {
   await ses.clearAuthCache();
   ses.flushStorageData();
   status.clear();
-  await loadApi(LIGHT_URL);
+  if (apiWin && !apiWin.isDestroyed()) await loadApi(LIGHT_URL);
   await poll();
   return snapshot();
 });
-ipcMain.handle('kick:store:open', (_e, slug) => openStore(slug));
+ipcMain.handle(`${NS}:store:open`, (_e, slug) => openStore(slug));
 // Mostra a live de verdade, com imagem, som e qualidade normal (e o aviso +18, se houver, para a pessoa confirmar).
-ipcMain.handle('kick:channel:show', (_e, slug) => {
+ipcMain.handle(`${NS}:channel:show`, (_e, slug) => {
   let win = watchers.get(slug);
   if (!win) { startWatcher(slug); win = watchers.get(slug); }
   userOpened.add(win);
@@ -1140,7 +1396,7 @@ ipcMain.handle('kick:channel:show', (_e, slug) => {
   if (s) s.ageGate = false;
   send('status', snapshot());
 });
-ipcMain.handle('kick:chat:send', async (_e, { chatroomId, content }) => {
+ipcMain.handle(`${NS}:chat:send`, async (_e, { chatroomId, content }) => {
   const { status: code, json } = await kickFetch(`/api/v2/messages/send/${chatroomId}`, {
     method: 'POST', body: { content, type: 'message' },
   });
@@ -1156,8 +1412,8 @@ function start() {
   if (started) return;
   started = true;
   syncKeepAwake();
-  createApiWindow();
-    apiReady.then(poll);
+  if (CONTA === 1) createApiWindow(); // contas extras: só com login (garantirApi)
+    if (apiReady) apiReady.then(poll); else setTimeout(poll, 2000);
   timers.push(setInterval(poll, POLL_MS));
   timers.push(setInterval(() => send('status', snapshot()), 15 * 1000));
   timers.push(setInterval(() => { checkBonusEnding(); updateTray(); }, 30 * 1000));
@@ -1168,6 +1424,7 @@ function stop() {
   if (!started) return;
   started = false;
   while (timers.length) clearInterval(timers.pop());
+  redeemQueue.length = 0;
   for (const slug of [...watchers.keys()]) stopWatcher(slug);
   for (const win of storeWindows.values()) if (!win.isDestroyed()) win.destroy();
   if (apiWin && !apiWin.isDestroyed()) apiWin.destroy();
@@ -1227,10 +1484,10 @@ function setGamePrices(rec) {
 // Resumo para a bandeja e para a tela Início.
 function trayInfo() {
   const now = Date.now();
-  return { started, loggedIn, watching: watchers.size, gained: sumGained(), bonuses: activeBonuses(now) };
+  return { started, loggedIn, conta: CONTA, username, watching: watchers.size, gained: sumGained(), bonuses: activeBonuses(now) };
 }
 return {
-  ns: 'kick', start, stop, snapshot, trayInfo, recoverAfterResume, syncOfficial, setGameBonus, setGamePrices,
+  ns: NS, plat: 'kick', conta: CONTA, partition: PARTITION, start, stop, snapshot, trayInfo, recoverAfterResume, syncOfficial, setGameBonus, setGamePrices,
   loadConfig, setupSession, setMain: (w) => { mainWin = w; }, get started() { return started; },
 };
 };
